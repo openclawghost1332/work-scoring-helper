@@ -64,7 +64,7 @@
     label { font-weight: 700; }
     small, .hint { color: var(--muted); }
     input[type="range"] { width: 100%; margin-top: 12px; }
-    input[type="text"], textarea {
+    input[type="text"], textarea, select {
       width: 100%;
       background: #08111d;
       color: var(--text);
@@ -235,7 +235,12 @@
         <div class="badge">Weighted score</div>
         <div class="score" id="score">0.0</div>
         <p id="summary" class="topline">Adjust the sliders to see whether this work is a strong next-cycle candidate.</p>
-        <div class="hint">Weights reflect the lab default: novelty 20%, feasibility 25%, demo value 20%, OpenClaw usefulness 20%, compounding autonomy value 15%.</div>
+        <div>
+          <label for="profileSelect">Scenario profile</label>
+          <select id="profileSelect"></select>
+          <p id="profileHint" class="hint">Balanced: use the lab default weighting.</p>
+        </div>
+        <div class="hint">Scenario profiles change the weight mix for both the score summary and ranked backlog candidates.</div>
         <div class="toolbar">
           <button id="exportBtn" class="secondary" type="button">Export saved ideas</button>
           <label for="importFile" class="ghost">Import saved ideas</label>
@@ -246,37 +251,27 @@
       </aside>
     </div>
   </div>
-  <script>
-    const rubric = [
-      { key: 'novelty', label: 'Novelty', weight: 0.20, value: 3 },
-      { key: 'feasibility', label: 'One-cycle feasibility', weight: 0.25, value: 3 },
-      { key: 'demo', label: 'Public demo value', weight: 0.20, value: 3 },
-      { key: 'usefulness', label: 'OpenClaw usefulness', weight: 0.20, value: 3 },
-      { key: 'compound', label: 'Compounding autonomy value', weight: 0.15, value: 3 }
-    ];
+  <script type="module">
+    import {
+      buildCandidateBrief,
+      defaultRubric,
+      findPreset,
+      formatIdeaBrief,
+      getScoreProfile,
+      parseBacklog,
+      rankCandidates,
+      scoreProfiles,
+      scoreValues
+    } from './scoring.js';
 
-    const sampleBacklog = `## Public micro-project experiments\n- Build a tiny browser tool that solves one concrete developer workflow pain.\n- Publish a minimal static demo with source, README, and a screenshot or preview.\n\n## OpenClaw autonomy improvements\n- Improve cycle recording so artifacts, blockers, and previews are easier to audit.\n- Prototype a better work scoring helper for novelty, feasibility, demo value, OpenClaw usefulness, and compounding autonomy value.`;
+    const rubric = defaultRubric.map((item) => ({ ...item }));
+    const sampleBacklog = `## Public micro-project experiments
+- Build a tiny browser tool that solves one concrete developer workflow pain.
+- Publish a minimal static demo with source, README, and a screenshot or preview.
 
-    const sectionPresets = [
-      {
-        match: /public micro-project/i,
-        label: 'Public micro-project preset',
-        values: { novelty: 4.5, feasibility: 4, demo: 5, usefulness: 3, compound: 2.5 },
-        rationale: 'Bias toward novelty, shipping speed, and demo punch.'
-      },
-      {
-        match: /autonomy improvement/i,
-        label: 'Autonomy improvement preset',
-        values: { novelty: 3.5, feasibility: 3.5, demo: 2.5, usefulness: 5, compound: 5 },
-        rationale: 'Bias toward compounding value for future cycles.'
-      },
-      {
-        match: /maintenance/i,
-        label: 'Maintenance preset',
-        values: { novelty: 1.5, feasibility: 5, demo: 1.5, usefulness: 3.5, compound: 2.5 },
-        rationale: 'Bias toward low-risk cleanup with modest demo value.'
-      }
-    ];
+## OpenClaw autonomy improvements
+- Improve cycle recording so artifacts, blockers, and previews are easier to audit.
+- Prototype a better work scoring helper for novelty, feasibility, demo value, OpenClaw usefulness, and compounding autonomy value.`;
 
     const criteriaEl = document.getElementById('criteria');
     const scoreEl = document.getElementById('score');
@@ -289,6 +284,9 @@
     const candidateSummaryEl = document.getElementById('candidateSummary');
     const transferStatusEl = document.getElementById('transferStatus');
     const presetHintEl = document.getElementById('presetHint');
+    const profileSelectEl = document.getElementById('profileSelect');
+    const profileHintEl = document.getElementById('profileHint');
+    let activeProfile = getScoreProfile('balanced');
 
     function recommendation(score) {
       if (score >= 4.2) return 'Excellent candidate. This is strong cycle material.';
@@ -298,7 +296,8 @@
     }
 
     function computeScore() {
-      const total = rubric.reduce((sum, item) => sum + item.value * item.weight, 0);
+      const values = Object.fromEntries(rubric.map((item) => [item.key, item.value]));
+      const total = scoreValues(values, activeProfile.rubric);
       scoreEl.textContent = total.toFixed(2);
       summaryEl.textContent = recommendation(total);
       return total;
@@ -313,7 +312,7 @@
           <div class="row">
             <div>
               <label for="${item.key}">${item.label}</label><br>
-              <small>Weight ${(item.weight * 100).toFixed(0)}%</small>
+              <small>Weight ${((activeProfile.rubric.find((profileItem) => profileItem.key === item.key)?.weight ?? item.weight) * 100).toFixed(0)}%</small>
             </div>
             <strong id="${item.key}-value">${item.value}</strong>
           </div>
@@ -331,10 +330,6 @@
       computeScore();
     }
 
-    function findPreset(section) {
-      return sectionPresets.find((preset) => preset.match.test(section || '')) || null;
-    }
-
     function applyPreset(preset) {
       rubric.forEach((item) => {
         if (typeof preset?.values?.[item.key] === 'number') {
@@ -343,21 +338,6 @@
       });
       renderCriteria();
       presetHintEl.textContent = preset ? `${preset.label}: ${preset.rationale}` : 'Use the scorer manually, or pick a backlog candidate to apply a section-aware preset.';
-    }
-
-    function scoreValues(values) {
-      return rubric.reduce((sum, item) => sum + (values[item.key] ?? item.value) * item.weight, 0);
-    }
-
-    function estimateCandidate(candidate) {
-      const preset = findPreset(candidate.section);
-      const values = Object.fromEntries(rubric.map((item) => [item.key, preset?.values?.[item.key] ?? item.value]));
-      return {
-        ...candidate,
-        preset,
-        estimatedScore: scoreValues(values),
-        estimatedBreakdown: rubric.map((item) => ({ label: item.label, value: values[item.key] }))
-      };
     }
 
     function loadSaved() {
@@ -376,6 +356,45 @@
       localStorage.setItem('openclaw-work-candidates', JSON.stringify(items));
     }
 
+    async function copyText(text) {
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(text);
+        return;
+      }
+
+      const input = document.createElement('textarea');
+      input.value = text;
+      input.setAttribute('readonly', 'readonly');
+      input.style.position = 'absolute';
+      input.style.left = '-9999px';
+      document.body.appendChild(input);
+      input.select();
+      const copied = document.execCommand('copy');
+      input.remove();
+
+      if (!copied) throw new Error('Clipboard copy is unavailable in this browser.');
+    }
+
+    async function copySavedIdeaBrief(item) {
+      const markdown = formatIdeaBrief({
+        title: item.title,
+        section: item.section,
+        score: item.score,
+        notes: item.notes,
+        breakdown: item.breakdown,
+        exportedAt: new Date().toISOString()
+      });
+
+      await copyText(markdown);
+      setTransferStatus(`Copied markdown brief for ${item.title}.`);
+    }
+
+    async function copyCandidateBrief(candidate) {
+      const markdown = buildCandidateBrief(candidate, activeProfile.rubric, new Date().toISOString());
+      await copyText(markdown);
+      setTransferStatus(`Copied markdown brief for ${candidate.title}.`);
+    }
+
     function renderSaved() {
       const items = loadSaved().sort((a, b) => b.score - a.score);
       savedIdeasEl.innerHTML = items.length ? '' : '<p class="hint">No saved ideas yet. Score a few candidates and keep the best.</p>';
@@ -388,38 +407,21 @@
           <p>${item.notes || 'No note added.'}</p>
           <div class="idea-meta">
             <span>${new Date(item.savedAt).toLocaleString()}</span>
-            <span>${item.breakdown.map(part => `${part.label}: ${part.value}`).join(' • ')}</span>
+            <span>${item.breakdown.map((part) => `${part.label}: ${part.value}`).join(' • ')}</span>
+          </div>
+          <div class="candidate-tools">
+            <button class="ghost" type="button">Copy brief</button>
           </div>
         `;
+        card.querySelector('button').addEventListener('click', async () => {
+          try {
+            await copySavedIdeaBrief(item);
+          } catch (error) {
+            setTransferStatus(`Copy failed: ${error.message}`);
+          }
+        });
         savedIdeasEl.appendChild(card);
       });
-    }
-
-    function parseBacklog(markdown) {
-      const lines = markdown.split(/\r?\n/);
-      const candidates = [];
-      let currentSection = 'General';
-
-      lines.forEach((line) => {
-        const headingMatch = line.match(/^#{1,6}\s+(.+)$/);
-        if (headingMatch) {
-          currentSection = headingMatch[1].trim();
-          return;
-        }
-
-        const bulletMatch = line.match(/^\s*[-*+]\s+(.+)$/);
-        if (bulletMatch) {
-          const text = bulletMatch[1].trim();
-          if (!text) return;
-          candidates.push({
-            title: text.replace(/\.$/, ''),
-            section: currentSection,
-            note: `Imported from ${currentSection}`
-          });
-        }
-      });
-
-      return candidates;
     }
 
     function useCandidate(candidate) {
@@ -431,7 +433,7 @@
     }
 
     function renderCandidates() {
-      const items = loadCandidates().map(estimateCandidate).sort((a, b) => b.estimatedScore - a.estimatedScore);
+      const items = rankCandidates(loadCandidates(), activeProfile.rubric);
       candidateListEl.innerHTML = '';
 
       if (!items.length) {
@@ -441,7 +443,7 @@
       }
 
       const top = items[0];
-      candidateSummaryEl.textContent = `Top preset-ranked candidate: ${top.title} (${top.estimatedScore.toFixed(2)}).`;
+      candidateSummaryEl.textContent = `Top ${activeProfile.label.toLowerCase()} candidate: ${top.title} (${top.estimatedScore.toFixed(2)}).`;
 
       items.forEach((candidate, index) => {
         const card = document.createElement('div');
@@ -454,15 +456,23 @@
             </div>
             <div class="candidate-score">
               <strong>${candidate.estimatedScore.toFixed(2)}</strong>
-              <small>${candidate.preset ? candidate.preset.label : 'Current sliders'}</small>
+              <small>${activeProfile.label} • ${candidate.preset ? candidate.preset.label : 'Current sliders'}</small>
             </div>
           </div>
           <p>${candidate.note}</p>
           <div class="candidate-tools">
-            <button class="ghost" type="button">Use in scorer</button>
+            <button class="ghost" type="button" data-action="use">Use in scorer</button>
+            <button class="ghost" type="button" data-action="copy">Copy brief</button>
           </div>
         `;
-        card.querySelector('button').addEventListener('click', () => useCandidate(candidate));
+        card.querySelector('[data-action="use"]').addEventListener('click', () => useCandidate(candidate));
+        card.querySelector('[data-action="copy"]').addEventListener('click', async () => {
+          try {
+            await copyCandidateBrief(candidate);
+          } catch (error) {
+            setTransferStatus(`Copy failed: ${error.message}`);
+          }
+        });
         candidateListEl.appendChild(card);
       });
     }
@@ -500,9 +510,10 @@
         if (!Array.isArray(ideas)) throw new Error('JSON must contain an ideas array.');
 
         const normalized = ideas
-          .filter(item => item && typeof item === 'object')
+          .filter((item) => item && typeof item === 'object')
           .map((item) => ({
             title: typeof item.title === 'string' && item.title.trim() ? item.title.trim() : 'Untitled idea',
+            section: typeof item.section === 'string' && item.section.trim() ? item.section.trim() : 'Imported idea',
             notes: typeof item.notes === 'string' ? item.notes : '',
             score: Number(item.score) || 0,
             breakdown: Array.isArray(item.breakdown) ? item.breakdown : [],
@@ -517,15 +528,35 @@
       }
     }
 
+    function renderProfileOptions() {
+      profileSelectEl.innerHTML = scoreProfiles.map((profile) => `<option value="${profile.id}">${profile.label}</option>`).join('');
+      profileSelectEl.value = activeProfile.id;
+      profileHintEl.textContent = `${activeProfile.label}: ${activeProfile.description}`;
+    }
+
+    function setActiveProfile(profileId) {
+      activeProfile = getScoreProfile(profileId);
+      profileSelectEl.value = activeProfile.id;
+      profileHintEl.textContent = `${activeProfile.label}: ${activeProfile.description}`;
+      computeScore();
+      renderCriteria();
+      renderCandidates();
+    }
+
+    profileSelectEl.addEventListener('change', (event) => {
+      setActiveProfile(event.target.value);
+    });
+
     document.getElementById('saveBtn').addEventListener('click', () => {
       const title = ideaEl.value.trim() || 'Untitled idea';
       const score = computeScore();
       const items = loadSaved();
       items.push({
         title,
+        section: `Manual scoring (${activeProfile.label})`,
         notes: notesEl.value.trim(),
         score,
-        breakdown: rubric.map(item => ({ label: item.label, value: item.value })),
+        breakdown: rubric.map((item) => ({ label: item.label, value: item.value })),
         savedAt: new Date().toISOString()
       });
       saveSaved(items);
@@ -533,7 +564,9 @@
     });
 
     document.getElementById('resetBtn').addEventListener('click', () => {
-      rubric.forEach(item => item.value = 3);
+      defaultRubric.forEach((item, index) => {
+        rubric[index].value = item.value;
+      });
       renderCriteria();
       presetHintEl.textContent = 'Use the scorer manually, or pick a backlog candidate to apply a section-aware preset.';
     });
@@ -564,9 +597,9 @@
       event.target.value = '';
     });
 
-    renderCriteria();
+    renderProfileOptions();
+    setActiveProfile('balanced');
     renderSaved();
-    renderCandidates();
   </script>
 </body>
 </html>
