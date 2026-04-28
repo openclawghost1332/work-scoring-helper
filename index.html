@@ -154,6 +154,29 @@
       padding-right: 4px;
     }
     .candidate-card p { margin-bottom: 0; }
+    .candidate-score {
+      min-width: 96px;
+      text-align: right;
+    }
+    .candidate-score strong {
+      display: block;
+      font-size: 1.2rem;
+      color: var(--accent);
+    }
+    .candidate-score small {
+      display: block;
+      margin-top: 4px;
+    }
+    .candidate-tools {
+      display: flex;
+      gap: 8px;
+      flex-wrap: wrap;
+      margin-top: 10px;
+    }
+    .winner {
+      border-color: var(--accent);
+      box-shadow: 0 0 0 1px rgba(119, 224, 165, 0.25);
+    }
     .empty {
       border: 1px dashed var(--line);
       border-radius: 14px;
@@ -170,7 +193,7 @@
 <body>
   <div class="wrap">
     <h1>OpenClaw Work Scoring Helper</h1>
-    <p>Score candidate ideas using the Evolution Lab rubric, then paste backlog markdown to turn `NEXT.md` bullets into one-click candidates. It is a fast way to go from backlog to ship decision.</p>
+    <p>Score candidate ideas using the Evolution Lab rubric, then paste backlog markdown to turn `NEXT.md` bullets into ranked candidates. It is a fast way to go from backlog to ship decision.</p>
     <div class="grid">
       <section class="stack">
         <div class="panel controls">
@@ -187,13 +210,14 @@
             <button id="saveBtn">Save scored idea</button>
             <button id="resetBtn" class="secondary">Reset sliders</button>
           </div>
+          <p id="presetHint" class="hint">Use the scorer manually, or pick a backlog candidate to apply a section-aware preset.</p>
         </div>
 
         <div class="panel">
           <div class="row">
             <div>
               <h2>Backlog importer</h2>
-              <p>Paste markdown from `NEXT.md` or any backlog. Bullet items become candidates grouped by the nearest heading.</p>
+              <p>Paste markdown from `NEXT.md` or any backlog. Bullet items become ranked candidates grouped by the nearest heading and scored with section-aware presets.</p>
             </div>
             <button id="seedBtn" class="ghost">Load sample</button>
           </div>
@@ -202,6 +226,7 @@
             <button id="parseBtn">Parse backlog</button>
             <button id="clearBacklogBtn" class="secondary">Clear parsed candidates</button>
           </div>
+          <p id="candidateSummary" class="hint">No parsed candidates yet.</p>
           <div id="candidateList" class="candidate-list"></div>
         </div>
       </section>
@@ -232,6 +257,27 @@
 
     const sampleBacklog = `## Public micro-project experiments\n- Build a tiny browser tool that solves one concrete developer workflow pain.\n- Publish a minimal static demo with source, README, and a screenshot or preview.\n\n## OpenClaw autonomy improvements\n- Improve cycle recording so artifacts, blockers, and previews are easier to audit.\n- Prototype a better work scoring helper for novelty, feasibility, demo value, OpenClaw usefulness, and compounding autonomy value.`;
 
+    const sectionPresets = [
+      {
+        match: /public micro-project/i,
+        label: 'Public micro-project preset',
+        values: { novelty: 4.5, feasibility: 4, demo: 5, usefulness: 3, compound: 2.5 },
+        rationale: 'Bias toward novelty, shipping speed, and demo punch.'
+      },
+      {
+        match: /autonomy improvement/i,
+        label: 'Autonomy improvement preset',
+        values: { novelty: 3.5, feasibility: 3.5, demo: 2.5, usefulness: 5, compound: 5 },
+        rationale: 'Bias toward compounding value for future cycles.'
+      },
+      {
+        match: /maintenance/i,
+        label: 'Maintenance preset',
+        values: { novelty: 1.5, feasibility: 5, demo: 1.5, usefulness: 3.5, compound: 2.5 },
+        rationale: 'Bias toward low-risk cleanup with modest demo value.'
+      }
+    ];
+
     const criteriaEl = document.getElementById('criteria');
     const scoreEl = document.getElementById('score');
     const summaryEl = document.getElementById('summary');
@@ -240,7 +286,9 @@
     const notesEl = document.getElementById('notes');
     const backlogInputEl = document.getElementById('backlogInput');
     const candidateListEl = document.getElementById('candidateList');
+    const candidateSummaryEl = document.getElementById('candidateSummary');
     const transferStatusEl = document.getElementById('transferStatus');
+    const presetHintEl = document.getElementById('presetHint');
 
     function recommendation(score) {
       if (score >= 4.2) return 'Excellent candidate. This is strong cycle material.';
@@ -281,6 +329,35 @@
         });
       });
       computeScore();
+    }
+
+    function findPreset(section) {
+      return sectionPresets.find((preset) => preset.match.test(section || '')) || null;
+    }
+
+    function applyPreset(preset) {
+      rubric.forEach((item) => {
+        if (typeof preset?.values?.[item.key] === 'number') {
+          item.value = preset.values[item.key];
+        }
+      });
+      renderCriteria();
+      presetHintEl.textContent = preset ? `${preset.label}: ${preset.rationale}` : 'Use the scorer manually, or pick a backlog candidate to apply a section-aware preset.';
+    }
+
+    function scoreValues(values) {
+      return rubric.reduce((sum, item) => sum + (values[item.key] ?? item.value) * item.weight, 0);
+    }
+
+    function estimateCandidate(candidate) {
+      const preset = findPreset(candidate.section);
+      const values = Object.fromEntries(rubric.map((item) => [item.key, preset?.values?.[item.key] ?? item.value]));
+      return {
+        ...candidate,
+        preset,
+        estimatedScore: scoreValues(values),
+        estimatedBreakdown: rubric.map((item) => ({ label: item.label, value: values[item.key] }))
+      };
     }
 
     function loadSaved() {
@@ -348,31 +425,42 @@
     function useCandidate(candidate) {
       ideaEl.value = candidate.title;
       notesEl.value = candidate.note;
+      applyPreset(findPreset(candidate.section));
       window.scrollTo({ top: 0, behavior: 'smooth' });
       ideaEl.focus();
     }
 
     function renderCandidates() {
-      const items = loadCandidates();
+      const items = loadCandidates().map(estimateCandidate).sort((a, b) => b.estimatedScore - a.estimatedScore);
       candidateListEl.innerHTML = '';
 
       if (!items.length) {
+        candidateSummaryEl.textContent = 'No parsed candidates yet.';
         candidateListEl.innerHTML = '<div class="empty">No parsed candidates yet. Paste backlog markdown and click <strong>Parse backlog</strong>.</div>';
         return;
       }
 
+      const top = items[0];
+      candidateSummaryEl.textContent = `Top preset-ranked candidate: ${top.title} (${top.estimatedScore.toFixed(2)}).`;
+
       items.forEach((candidate, index) => {
         const card = document.createElement('div');
-        card.className = 'candidate-card';
+        card.className = `candidate-card${index === 0 ? ' winner' : ''}`;
         card.innerHTML = `
           <div class="candidate-head">
             <div>
               <h3>${index + 1}. ${candidate.title}</h3>
               <div class="candidate-meta"><span class="tag">${candidate.section}</span></div>
             </div>
-            <button class="ghost" type="button">Use in scorer</button>
+            <div class="candidate-score">
+              <strong>${candidate.estimatedScore.toFixed(2)}</strong>
+              <small>${candidate.preset ? candidate.preset.label : 'Current sliders'}</small>
+            </div>
           </div>
           <p>${candidate.note}</p>
+          <div class="candidate-tools">
+            <button class="ghost" type="button">Use in scorer</button>
+          </div>
         `;
         card.querySelector('button').addEventListener('click', () => useCandidate(candidate));
         candidateListEl.appendChild(card);
@@ -447,6 +535,7 @@
     document.getElementById('resetBtn').addEventListener('click', () => {
       rubric.forEach(item => item.value = 3);
       renderCriteria();
+      presetHintEl.textContent = 'Use the scorer manually, or pick a backlog candidate to apply a section-aware preset.';
     });
 
     document.getElementById('seedBtn').addEventListener('click', () => {
